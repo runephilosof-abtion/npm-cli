@@ -1263,9 +1263,22 @@ This is a one-time fix-up, please be patient...
     return this.#buildDepStep()
   }
 
-  // BFS descendants of `root` for a node satisfying `edge`.
-  // Prefers nodes closer to root.  Skips bundled nodes.
+  // Walks the resolveParent chain starting at `root`, the same walk-up
+  // Node.prototype.resolve() uses for real module resolution, BFS-ing each
+  // ancestor's descendants in turn for a node satisfying `edge`.  Prefers
+  // nodes closer to root, and closer ancestors over farther ones.  Skips
+  // bundled nodes.
   #findHoistableNode (root, edge) {
+    for (let ancestor = root; ancestor; ancestor = ancestor.resolveParent) {
+      const found = this.#findHoistableNodeAt(ancestor, edge)
+      if (found) {
+        return found
+      }
+    }
+    return null
+  }
+
+  #findHoistableNodeAt (root, edge) {
     const queue = [...root.children.values()]
     while (queue.length) {
       const node = queue.shift()

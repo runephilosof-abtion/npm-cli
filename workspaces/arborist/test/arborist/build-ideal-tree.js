@@ -5165,6 +5165,96 @@ t.test('peerOptional skips dedupe shortcut when update.names includes the dep', 
   t.equal(peerOptEdge.to?.version, '30.0.0', 'peerOptional jest-util refetched to @30, not deduped to @29')
 })
 
+t.test('peerOptional shortcut climbs past the immediate parent to find a satisfying node', async t => {
+  // Same scenario as the #9249 test above, except ts-jest is nested two
+  // levels deep (root -> container -> ts-jest) while the satisfying
+  // jest-util@29 sits in a sibling subtree of `container` (root -> jest ->
+  // jest-util).  #findHoistableNode used to search only the immediate
+  // parent's (container's) descendants and miss it, wrongly falling back
+  // to a registry fetch of jest-util@30.
+  const registry = createRegistry(t, false)
+
+  const jestPack = registry.packument({
+    name: 'jest',
+    version: '29.0.0',
+    dependencies: { 'jest-util': '^29.0.0' },
+  })
+  await registry.package({ manifest: registry.manifest({ name: 'jest', packuments: [jestPack] }) })
+
+  const tsJestPack = registry.packument({
+    name: 'ts-jest',
+    version: '29.0.0',
+    peerDependencies: { jest: '^29.0.0', 'jest-util': '^29.0.0 || ^30.0.0' },
+    peerDependenciesMeta: { 'jest-util': { optional: true } },
+  })
+
+  const containerPack = registry.packument({
+    name: 'container',
+    version: '1.0.0',
+    dependencies: { 'ts-jest': '^29.0.0' },
+  })
+  await registry.package({ manifest: registry.manifest({ name: 'container', packuments: [containerPack] }) })
+
+  // Forces ts-jest@29 (required by `container`) out of the root slot, so it
+  // nests under container instead of hoisting straight to root.
+  const tsJestOldPack = registry.packument({
+    name: 'ts-jest',
+    version: '28.0.0',
+  })
+  const alphaPinPack = registry.packument({
+    name: 'alpha-pin',
+    version: '1.0.0',
+    dependencies: { 'ts-jest': '28.0.0' },
+  })
+  await registry.package({
+    manifest: registry.manifest({ name: 'ts-jest', packuments: [tsJestPack, tsJestOldPack] }),
+    times: 2,
+  })
+  await registry.package({ manifest: registry.manifest({ name: 'alpha-pin', packuments: [alphaPinPack] }) })
+
+  const expectPack = registry.packument({
+    name: 'expect',
+    version: '28.0.0',
+    dependencies: { 'jest-util': '^28.0.0' },
+  })
+  await registry.package({ manifest: registry.manifest({ name: 'expect', packuments: [expectPack] }) })
+
+  const atTypesPack = registry.packument({
+    name: '@types/jest',
+    version: '28.0.0',
+    dependencies: { expect: '^28.0.0' },
+  })
+  await registry.package({ manifest: registry.manifest({ name: '@types/jest', packuments: [atTypesPack] }) })
+
+  const jestUtilPacks = registry.packuments(['28.0.0', '29.0.0', '30.0.0'], 'jest-util')
+  await registry.package({ manifest: registry.manifest({ name: 'jest-util', packuments: jestUtilPacks }), times: 2 })
+
+  const path = t.testdir({
+    'package.json': JSON.stringify({
+      dependencies: {
+        'alpha-pin': '^1.0.0',
+        container: '^1.0.0',
+        jest: '^29.0.0',
+        '@types/jest': '^28.0.0',
+      },
+    }),
+  })
+
+  const arb = newArb(path)
+  const tree = await arb.buildIdealTree()
+
+  // ts-jest's peerOptional jest-util edge is satisfied by the jest-util@29
+  // node found by climbing past `container` up to root and back down into
+  // the sibling `jest` subtree -- not fetched as @30 from the registry
+  // (the mock registry is only primed for 2 jest-util packument fetches,
+  // so a 3rd fetch for @30 would fail the test on its own).
+  const containerNode = tree.children.get('container')
+  const tsJest = containerNode.children.get('ts-jest')
+  const peerOptEdge = tsJest.edgesOut.get('jest-util')
+  t.equal(peerOptEdge.to.version, '29.0.0',
+    'ts-jest peerOptional jest-util resolved to @29, not fetched as @30')
+})
+
 t.test('overrides with bundledDependencies', async t => {
   t.test('does not infinite loop with bundledDependencies and overrides', async t => {
     // https://github.com/npm/cli/issues/9227
